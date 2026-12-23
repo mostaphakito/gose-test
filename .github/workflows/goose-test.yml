@@ -8,38 +8,45 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: Download goose-server
+      - name: Download & extract goose-server
         run: |
           curl -fL -o goose-server.tar.gz \
             https://github.com/Kianmhz/GooseRelayVPN/releases/download/v1.7.1/GooseRelayVPN-server-v1.7.1-linux-amd64.tar.gz
           tar -xzvf goose-server.tar.gz
-          cd GooseRelayVPN-server-v1.7.1-linux-amd64/
-          ls -la
-          chmod +x goose-server
-          echo "=== example config ==="
-          cat server_config.example.json || true
+          ls -la GooseRelayVPN-server-v1.7.1-linux-amd64/
+          echo "=== EXAMPLE CONFIG ==="
+          cat GooseRelayVPN-server-v1.7.1-linux-amd64/server_config.example.json
+          chmod +x GooseRelayVPN-server-v1.7.1-linux-amd64/goose-server
 
-      - name: Write server config
+      - name: Write server config with tunnel_key from secret
         run: |
-          cd GooseRelayVPN-server-v1.7.1-linux-amd64/
-          cat > server_config.json <<EOF
-          {
-            "server_host": "127.0.0.1",
-            "server_port": 8443,
-            "tunnel_key": "${{ secrets.TUNNEL_KEY }}"
-          }
+          cd GooseRelayVPN-server-v1.7.1-linux-amd64
+          python3 - <<'EOF'
+          import json
+          with open("server_config.example.json") as f:
+              cfg = json.load(f)
+          cfg["tunnel_key"] = "${{ secrets.TUNNEL_KEY }}"
+          # اجعل الخادم يستمع على كل الواجهات
+          for k in ("listen_addr","listen","host","server_host"):
+              if k in cfg and isinstance(cfg[k], str):
+                  cfg[k] = cfg[k].replace("127.0.0.1", "0.0.0.0")
+          for k in ("listen_port","port","server_port"):
+              if k in cfg and isinstance(cfg[k], int):
+                  cfg[k] = 8443
+          with open("server_config.json","w") as f:
+              json.dump(cfg, f, indent=2)
+          print(open("server_config.json").read())
           EOF
-          cat server_config.json
 
       - name: Start goose-server
         run: |
-          cd GooseRelayVPN-server-v1.7.1-linux-amd64/
+          cd GooseRelayVPN-server-v1.7.1-linux-amd64
           nohup ./goose-server -config server_config.json > /tmp/gs.log 2>&1 &
           sleep 3
           echo "=== goose-server log ==="
           cat /tmp/gs.log
           echo "=== listening ports ==="
-          ss -tlnp | grep 8443 || true
+          ss -tlnp | grep -E '8443|:8' || true
 
       - name: Install cloudflared
         run: |
@@ -52,23 +59,22 @@ jobs:
         run: |
           nohup cloudflared tunnel --url http://127.0.0.1:8443 --no-autoupdate > /tmp/cf.log 2>&1 &
           URL=""
-          for i in $(seq 1 15); do
+          for i in $(seq 1 20); do
             sleep 2
             URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
             if [ -n "$URL" ]; then break; fi
           done
           echo "=== cloudflared log ==="
           cat /tmp/cf.log
-          if [ -z "$URL" ]; then echo "::error::No URL found"; exit 1; fi
+          if [ -z "$URL" ]; then echo "::error::No URL"; exit 1; fi
           echo ""
           echo "=========================================================="
-          echo "📌 COPY THIS URL TO Code.gs → TUNNEL_SERVER_URL:"
-          echo "   $URL"
+          echo "COPY THIS URL INTO Code.gs (RELAY_URLS):"
+          echo "  $URL/tunnel"
           echo "=========================================================="
-          echo "URL=$URL" >> $GITHUB_ENV
+          echo "TUNNEL_URL=$URL" >> $GITHUB_ENV
 
-      - name: Keep alive 5 hours
+      - name: Keep alive 5h
         run: |
-          echo "Tunnel alive at: $URL"
-          echo "Now update Code.gs TUNNEL_SERVER_URL with this URL, redeploy, then test from phone."
+          echo "Alive at $TUNNEL_URL/tunnel"
           sleep 18000
