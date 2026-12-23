@@ -1,19 +1,20 @@
 name: goose-test
 
 on:
+  schedule:
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 355
     steps:
       - name: Download & extract goose-server
         run: |
           curl -fL -o goose-server.tar.gz \
             https://github.com/Kianmhz/GooseRelayVPN/releases/download/v1.7.1/GooseRelayVPN-server-v1.7.1-linux-amd64.tar.gz
           tar -xzvf goose-server.tar.gz
-          ls -la GooseRelayVPN-server-v1.7.1-linux-amd64/
           chmod +x GooseRelayVPN-server-v1.7.1-linux-amd64/goose-server
 
       - name: Write server config
@@ -26,8 +27,6 @@ jobs:
           key = os.environ["TUNNEL_KEY"].strip()
           if not key:
               raise SystemExit("ERROR: TUNNEL_KEY secret is empty")
-          if len(key) < 32:
-              raise SystemExit("ERROR: TUNNEL_KEY too short")
           with open("server_config.example.json") as f:
               cfg = json.load(f)
           cfg["tunnel_key"] = key
@@ -36,9 +35,6 @@ jobs:
           with open("server_config.json","w") as f:
               json.dump(cfg, f, indent=2)
           print("=== server_config.json written ===")
-          print("server_host:", cfg["server_host"])
-          print("server_port:", cfg["server_port"])
-          print("tunnel_key length:", len(key))
           EOF
 
       - name: Start goose-server
@@ -46,50 +42,22 @@ jobs:
           cd GooseRelayVPN-server-v1.7.1-linux-amd64
           nohup ./goose-server -config server_config.json > /tmp/gs.log 2>&1 &
           sleep 3
-          echo "=== goose-server log ==="
           cat /tmp/gs.log
-          echo "=== listening ports ==="
-          ss -tlnp | grep 8443 || true
 
-      - name: Install cloudflared
+      - name: Install & run ngrok
+        env:
+          NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
+          NGROK_DOMAIN: ${{ secrets.NGROK_DOMAIN }}
         run: |
-          curl -fsSL -o cloudflared \
-            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-          chmod +x cloudflared
-          sudo mv cloudflared /usr/local/bin/
-          cloudflared --version
-
-      - name: Start cloudflared & get URL
-        run: |
-          nohup cloudflared tunnel --url http://127.0.0.1:8443 --no-autoupdate > /tmp/cf.log 2>&1 &
-          URL=""
-          for i in $(seq 1 20); do
-            sleep 2
-            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
-            if [ -n "$URL" ]; then break; fi
-          done
-          echo "=== cloudflared log (tail) ==="
-          tail -30 /tmp/cf.log
-          echo ""
-          if [ -z "$URL" ]; then
-            echo "::error::No cloudflared URL found"
-            exit 1
-          fi
+          curl -sSL https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-amd64.tgz | tar xz -C /usr/local/bin
+          ngrok config add-authtoken $NGROK_AUTHTOKEN
+          nohup ngrok http --url=$NGROK_DOMAIN 8443 > /tmp/ngrok.log 2>&1 &
+          sleep 10
           echo "=========================================================="
-          echo "COPY THIS URL INTO Code.gs (RELAY_URLS):"
-          echo "   $URL/tunnel"
+          echo "Tunnel URL (FIXED): https://$NGROK_DOMAIN/tunnel"
           echo "=========================================================="
-          echo "URL=$URL" >> $GITHUB_ENV
 
-      - name: Verify tunnel is reachable
+      - name: Keep alive
         run: |
-          echo "Testing $URL/tunnel ..."
-          code=$(curl -s -o /dev/null -w "%{http_code}" "$URL/tunnel" || true)
-          echo "HTTP status from tunnel: $code"
-          echo "(401/400/405/200 are all fine — it means the tunnel reached goose-server)"
-
-      - name: Keep alive (5 hours)
-        run: |
-          echo "Tunnel alive at: $URL/tunnel"
-          echo "Update Code.gs with this URL, then test from your phone."
-          sleep 18000
+          echo "Tunnel alive at: https://${{ secrets.NGROK_DOMAIN }}/tunnel"
+          sleep 19800
