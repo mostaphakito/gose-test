@@ -44,7 +44,7 @@ jobs:
           sleep 3
           cat /tmp/gs.log
 
-      - name: Install & run ngrok
+      - name: Install & run ngrok (static domain)
         env:
           NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
           NGROK_DOMAIN: ${{ secrets.NGROK_DOMAIN }}
@@ -53,11 +53,20 @@ jobs:
           ngrok config add-authtoken $NGROK_AUTHTOKEN
           nohup ngrok http --url=$NGROK_DOMAIN 8443 > /tmp/ngrok.log 2>&1 &
           sleep 10
+          echo "=== ngrok log ==="
+          tail -20 /tmp/ngrok.log
           echo "=========================================================="
-          echo "Tunnel URL (FIXED): https://$NGROK_DOMAIN/tunnel"
+          echo "STATIC URL: https://$NGROK_DOMAIN/tunnel"
           echo "=========================================================="
+
+      - name: Verify tunnel reaches goose-server
+        run: |
+          echo "Testing https://${{ secrets.NGROK_DOMAIN }}/tunnel ..."
+          code=$(curl -s -o /dev/null -w "%{http_code}" "https://${{ secrets.NGROK_DOMAIN }}/tunnel" || true)
+          echo "HTTP status: $code"
+          echo "(401/400/405/200 = tunnel OK. 000/502 = ngrok not connected yet.)"
 
       - name: Keep alive
         run: |
-          echo "Tunnel alive at: https://${{ secrets.NGROK_DOMAIN }}/tunnel"
+          echo "Tunnel alive: https://${{ secrets.NGROK_DOMAIN }}/tunnel"
           sleep 19800
